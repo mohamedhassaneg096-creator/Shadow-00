@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>Reel render</title>
+<link rel="icon" href="data:,">
+<style>
+* { box-sizing: border-box; }
+html, body { margin: 0; background: #000; overflow: hidden; }
+#stage { position: absolute; left: 0; top: 0; width: 720px; height: 1280px; overflow: hidden; background: var(--c-bg); color: var(--c-tx);
+  direction: rtl; font-synthesis: none; line-height: 1.25; -webkit-font-smoothing: antialiased; text-rendering: geometricPrecision; transform-origin: 0 0; }
+.layer, .fill { position: absolute; inset: 0; }
+svg.fill { width: 100%; height: 100%; overflow: visible; }
+.art { clip-path: inset(72px 72px 417px 72px); }
+.tx { position: absolute; direction: rtl; unicode-bidi: isolate; white-space: nowrap; text-align: right; }
+.w { display: inline-block; white-space: pre; unicode-bidi: plaintext; }
+.cl { line-height: 1.25; }
+.cl-cap { font-size: 32px; font-weight: 500; color: var(--c-tx); }
+.cl-hero { font-size: 44px; font-weight: 700; color: var(--c-tx); }
+.cl-dial { font-size: 58px; font-weight: 700; color: var(--c-tx); }
+.cl-sub { font-size: 28px; font-weight: 400; color: var(--c-tx2); }
+.k-a { color: var(--c-a); } .k-b { color: var(--c-b); } .k-o { color: var(--c-o); } .k-g { color: var(--c-g); }
+.ul { position: absolute; left: 0; right: 0; bottom: -.02em; height: 2px; background: var(--c-tx); transform-origin: 100% 50%; display: block; }
+.badge { font-size: 19px; font-weight: 400; color: var(--c-tx2); }
+.cat { font-size: 21px; font-weight: 500; color: var(--c-a); }
+.lbl { font-weight: 500; }
+.cmp { position: static; width: 100%; white-space: normal; text-align: center; font-size: 26px; font-weight: 500; color: var(--c-tx); line-height: 1.3; }
+.statlbl { position: static; width: 100%; white-space: normal; text-align: center; font-size: 28px; font-weight: 500; color: var(--c-tx2); }
+.sym { font-size: 190px; font-weight: 700; line-height: 1.15; color: var(--c-tx); }
+.sym-l { direction: ltr; font-weight: 900; color: var(--c-a); }
+.symsub { font-size: 34px; font-weight: 700; color: var(--c-tx2); }
+.rc-title { font-size: 34px; font-weight: 700; line-height: 1.3; color: var(--c-tx); white-space: normal; width: 540px; }
+.rc-99 { font-size: 92px; font-weight: 700; line-height: 1.15; color: var(--c-o); }
+.rc-stat { font-size: 19px; font-weight: 700; line-height: 1.3; color: var(--c-tx); text-align: right; }
+.rc-list { font-size: 17px; font-weight: 400; line-height: 1.35; color: var(--c-tx); white-space: normal; width: 532px; }
+.rc-list p { margin: 0 0 8px; }
+.steplbl, .tlbl, .evlbl, .lylbl, .cardlbl, .zoomlbl { position: static; white-space: normal; line-height: 1.3; }
+.steplbl { width: 100%; height: 100%; display: flex; align-items: center; font-size: 25px; font-weight: 500; color: var(--c-tx); }
+.tlbl { width: 100%; text-align: center; font-size: 24px; font-weight: 500; color: var(--c-tx); }
+.evlbl { width: 100%; height: 100%; display: flex; align-items: center; font-size: 24px; font-weight: 500; color: var(--c-tx); }
+.lylbl { width: 100%; height: 100%; display: flex; align-items: center; font-size: 26px; font-weight: 700; color: var(--c-tx); }
+.cardlbl { width: 100%; text-align: center; font-size: 25px; font-weight: 500; color: var(--c-tx); }
+.zoomlbl { position: absolute; font-size: 26px; font-weight: 700; color: var(--c-a); white-space: nowrap; }
+.stockbox { position: absolute; left: 72px; top: 72px; width: 576px; height: 791px; overflow: hidden; background: var(--c-film); }
+.stockmedia { width: 100%; height: 100%; object-fit: cover; transform-origin: 50% 45%; filter: saturate(.8) contrast(1.05) brightness(.82); }
+.stockshade { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(12,16,20,.25) 0%, rgba(12,16,20,0) 30%, rgba(12,16,20,0) 70%, rgba(12,16,20,.55) 100%); box-shadow: inset 0 0 0 2px var(--c-el); }
+.stockcredit { position: absolute; left: 12px; bottom: 10px; font-size: 13px; color: var(--c-tx2); background: rgba(12,16,20,.6); padding: 3px 8px; border-radius: 6px; direction: ltr; }
+.rc-extra { font-size: 15px; font-weight: 400; line-height: 1.3; color: var(--c-tx2); white-space: normal; width: 532px; }
+/* palette classes for SVG (template scenes, icons, LLM drawings) */
+.a{fill:var(--c-a)}.b{fill:var(--c-b)}.o{fill:var(--c-o)}.g{fill:var(--c-g)}.tx{fill:var(--c-tx)}.tx2{fill:var(--c-tx2)}.el{fill:var(--c-el)}.card{fill:var(--c-card)}.film{fill:var(--c-film)}.bg{fill:var(--c-bg)}.skin{fill:var(--c-skin)}
+.sa{stroke:var(--c-a)}.sb{stroke:var(--c-b)}.so{stroke:var(--c-o)}.sg{stroke:var(--c-g)}.stx{stroke:var(--c-tx)}.stx2{stroke:var(--c-tx2)}.sel{stroke:var(--c-el)}.sbg{stroke:var(--c-bg)}.scard{stroke:var(--c-card)}.sfilm{stroke:var(--c-film)}.sskin{stroke:var(--c-skin)}
+svg text.tx, svg text.tx2, svg text.a, svg text.b, svg text.o, svg text.g { position: static; }
+/* preview player */
+body.preview { background: #05070a; }
+#bar { position: fixed; left: 0; right: 0; bottom: 0; height: 44px; display: none; align-items: center; gap: 10px; padding: 0 12px; background: #0b0f14ee; color: #cfd6dc; font: 13px system-ui; direction: ltr; z-index: 99; }
+body.preview #bar { display: flex; }
+#bar button { background: #27B8C7; color: #04161a; border: 0; border-radius: 6px; padding: 6px 12px; font-weight: 700; cursor: pointer; }
+#bar input { flex: 1; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div id="bar"><button id="play">▶</button><input id="seek" type="range" min="0" max="1000" value="0"><span id="time">0.0</span></div>
+<script src="/icons.js"></script>
+<script src="/engine.js"></script>
+<script src="/templates.js"></script>
+<script>
+(async () => {
+  const q = new URLSearchParams(location.search), id = q.get('p'), preview = q.has('preview');
+  try {
+    const comp = await (await fetch(`/api/projects/${id}/comp`)).json();
+    if (comp.error) throw new Error(comp.error);
+    if (preview) window.__preview = true;
+    await window.bootReel(comp);
+    if (!preview) return;
+    document.body.classList.add('preview');
+    const stage = document.getElementById('stage'), fit = () => { const s = Math.min(innerWidth / 720, (innerHeight - 44) / 1280); stage.style.transform = `scale(${s})`; stage.style.left = ((innerWidth - 720 * s) / 2) + 'px'; };
+    fit(); addEventListener('resize', fit);
+    const audio = new Audio(`/api/projects/${id}/file/voice.mp3?ts=${Date.now()}`), seek = document.getElementById('seek'), btn = document.getElementById('play'), lab = document.getElementById('time');
+    let playing = false, t = 0;
+    const loop = () => { if (playing) { t = audio.ended ? Math.min(window.DURATION, t + 1 / 60) : audio.currentTime; if (t >= window.DURATION) { playing = false; btn.textContent = '▶'; } }
+      window.drawFrame(t); seek.value = String(Math.round(t / window.DURATION * 1000)); lab.textContent = t.toFixed(1) + ' / ' + window.DURATION.toFixed(1) + ' s'; requestAnimationFrame(loop); };
+    btn.onclick = () => { playing = !playing; btn.textContent = playing ? '❚❚' : '▶'; if (playing) { if (t >= window.DURATION - .05) t = 0; audio.currentTime = Math.min(t, audio.duration || t); audio.play().catch(() => {}); } else audio.pause(); };
+    seek.oninput = () => { t = seek.value / 1000 * window.DURATION; audio.currentTime = Math.min(t, audio.duration || t); };
+    loop();
+  } catch (e) { document.body.innerHTML = `<pre style="color:#f88;padding:20px;white-space:pre-wrap;font:14px monospace">${String(e.stack || e)}</pre>`; window.__error = String(e); }
+})();
+</script>
+</body>
+</html>

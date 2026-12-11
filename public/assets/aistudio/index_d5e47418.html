@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>مبدع — مدرسة الذكاء الاصطناعي</title>
+<link rel="icon" href="/brand/school-logo-256.png">
+<link rel="stylesheet" href="/api/fonts.css">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/" aria-label="الرئيسية">
+    <img src="/brand/school-logo-256.png" alt="">
+    <span><b>مبدع</b><small>مدرسة الذكاء الاصطناعي</small></span>
+  </a>
+  <nav class="tabs" aria-label="التنقل">
+    <a href="#/" data-tab="new">فيديو جديد</a>
+    <a href="#/projects" data-tab="projects">مشاريعي</a>
+    <a href="#/settings" data-tab="settings">الإعدادات</a>
+  </nav>
+  <div class="status" id="status" aria-live="polite"></div>
+</header>
+
+<div id="setupBar" class="setupbar" hidden></div>
+<div id="subBar" class="subbar" hidden></div>
+<main id="view" tabindex="-1"></main>
+
+<footer class="foot">
+  <div class="foot-in">
+    <span id="copyright">© 2026 مدرسة الذكاء الاصطناعي — Arabian AI School. جميع الحقوق محفوظة.</span>
+    <nav class="social" id="social" aria-label="روابط السوشيال"></nav>
+  </div>
+</footer>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

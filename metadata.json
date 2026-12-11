@@ -1,0 +1,6 @@
+{
+  "name": "مبدع — استوديو الفيديو الذكي",
+  "description": "منصة عربية لإنتاج فيديوهات الريلز بالعامية المصرية من عنوان أو فيديو ريفرنس مع توليد السكريبت والصوت والمشاهد المتحركة.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
