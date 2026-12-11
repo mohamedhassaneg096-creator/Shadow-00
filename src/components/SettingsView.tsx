@@ -44,10 +44,12 @@ interface SettingsViewProps {
   theme: 'dark' | 'light';
   capabilities: SystemCapabilities | null;
   detecting: boolean;
+  currentVersion?: string;
   onTabChange: (tab: SettingsTabId) => void;
   onToggleTheme: () => void;
   onRefreshCapabilities: (bridgeUrl?: string) => Promise<void>;
   onUpdateSettings: (next: AppSettings) => void;
+  onOpenUpdates?: () => void;
 }
 
 const PALETTE_LABELS: Record<keyof PaletteColors, string> = {
@@ -114,10 +116,12 @@ export function SettingsView({
   theme,
   capabilities,
   detecting,
+  currentVersion = '1.4.3',
   onTabChange,
   onToggleTheme,
   onRefreshCapabilities,
   onUpdateSettings,
+  onOpenUpdates,
 }: SettingsViewProps) {
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -1462,6 +1466,30 @@ export function SettingsView({
                     فيديو كامل من عنوان، أو من فيديو عجبك — استوديو ويب متكامل مدعوم بمحرك رسوم 9:16 وذكاء AI Studio والأدوات المحلية.
                   </p>
                 </div>
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-[12px] border border-[#E2E7EC] bg-[#F7F9FA] p-4 dark:border-slate-800 dark:bg-[#0C1014]">
+                  <div>
+                    <p className="text-sm font-semibold text-[#101820] dark:text-slate-200">
+                      الإصدار المثبت حالياً:{' '}
+                      <span className="font-mono text-[#F56A00]" dir="ltr">
+                        {currentVersion}
+                      </span>
+                    </p>
+                    <p className="mt-0.5 text-xs text-[#7B8794] dark:text-slate-400">
+                      إدارة التحديثات المستقبلية والنسخ الاحتياطية المحفوظة (تبقى محفوظة حتى تحذفها بنفسك).
+                    </p>
+                  </div>
+                  {onOpenUpdates && (
+                    <button
+                      type="button"
+                      onClick={onOpenUpdates}
+                      className="inline-flex items-center gap-1.5 rounded-[10px] bg-[#6088F8] px-3.5 py-2 text-xs font-bold text-white transition-colors hover:bg-[#4C74EA]"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <span>التحديثات وإدارة الإصدار</span>
+                    </button>
+                  )}
+                </div>
+
                 <div className="rounded-[12px] border border-[#E2E7EC] bg-[#F7F9FA] p-4 dark:border-slate-800 dark:bg-[#0C1014]">
                   <p className="text-sm font-semibold text-[#101820] dark:text-slate-200">
                     مدرسة الذكاء الاصطناعي — Arabian AI School

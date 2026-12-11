@@ -1,4 +1,4 @@
-import { Moon, Sun } from 'lucide-react';
+import { Moon, RefreshCw, Sun } from 'lucide-react';
 import { AGENT_CARDS } from '../data/defaultGuide';
 import type { AppSettings, SystemCapabilities } from '../types/mobda3';
 
@@ -20,8 +20,10 @@ interface HeaderProps {
   theme: 'dark' | 'light';
   settings: AppSettings;
   capabilities: SystemCapabilities | null;
+  currentVersion: string;
   onNavigate: (route: 'new' | 'projects' | 'settings') => void;
   onOpenSettingsTab: (tab: SettingsTabId) => void;
+  onOpenUpdates: () => void;
   onToggleTheme: () => void;
 }
 
@@ -31,8 +33,10 @@ export function Header({
   theme,
   settings,
   capabilities,
+  currentVersion,
   onNavigate,
   onOpenSettingsTab,
+  onOpenUpdates,
   onToggleTheme,
 }: HeaderProps) {
   const effectiveAgent =
@@ -188,6 +192,19 @@ export function Header({
           >
             <span className="h-[7px] w-[7px] rounded-full bg-[#1B9DB5]" />
             <span>يوتيوب</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenUpdates}
+            title="التحديثات وإدارة الإصدار"
+            className="inline-flex items-center gap-1.5 rounded-full border border-[#E2E7EC] bg-[#F7F9FA] px-3 py-1 text-[12px] font-semibold text-[#101820] transition-colors hover:border-[#6095FF] hover:text-[#1B9DB5] dark:border-slate-700 dark:bg-[#151C24] dark:text-slate-200 dark:hover:border-[#6095FF]"
+          >
+            <RefreshCw className="h-3.5 w-3.5 text-[#6095FF]" />
+            <span>التحديثات</span>
+            <span className="font-mono text-[11px] text-[#7B8794] dark:text-slate-400" dir="ltr">
+              {currentVersion}
+            </span>
           </button>
 
           <button

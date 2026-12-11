@@ -6,6 +6,7 @@ import { NewProjectView } from './components/NewProjectView';
 import { ProjectsView } from './components/ProjectsView';
 import { ProjectWorkspace } from './components/ProjectWorkspace';
 import { SettingsView } from './components/SettingsView';
+import { UpdatesModal } from './components/UpdatesModal';
 import { runPipelineFrom, STAGE_ORDER } from './lib/pipelineRunner';
 import {
   createNewProject,
@@ -52,6 +53,8 @@ export default function App() {
   );
   const [capabilities, setCapabilities] = useState<SystemCapabilities | null>(null);
   const [detectingCaps, setDetectingCaps] = useState(false);
+  const [updatesOpen, setUpdatesOpen] = useState(false);
+  const [appVersion, setAppVersion] = useState('1.4.3');
 
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [activeStage, setActiveStage] = useState<ViewStageId>('script');
@@ -97,6 +100,19 @@ export default function App() {
   useEffect(() => {
     void refreshCapabilities();
   }, [refreshCapabilities]);
+
+  useEffect(() => {
+    fetch('/api/updates/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (data?.currentVersion) {
+          setAppVersion(String(data.currentVersion));
+        }
+      })
+      .catch(() => {
+        // silent initial version check
+      });
+  }, []);
 
   useEffect(() => {
     saveProjects(projects);
@@ -272,11 +288,13 @@ export default function App() {
         theme={theme}
         settings={settings}
         capabilities={capabilities}
+        currentVersion={appVersion}
         onNavigate={(r) => setRoute(r)}
         onOpenSettingsTab={(tabId) => {
           setSettingsTab(tabId);
           setRoute('settings');
         }}
+        onOpenUpdates={() => setUpdatesOpen(true)}
         onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
       />
 
@@ -359,10 +377,12 @@ export default function App() {
             theme={theme}
             capabilities={capabilities}
             detecting={detectingCaps}
+            currentVersion={appVersion}
             onTabChange={setSettingsTab}
             onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
             onRefreshCapabilities={refreshCapabilities}
             onUpdateSettings={setSettings}
+            onOpenUpdates={() => setUpdatesOpen(true)}
           />
         )}
 
@@ -428,6 +448,12 @@ export default function App() {
           </nav>
         </div>
       </footer>
+
+      <UpdatesModal
+        open={updatesOpen}
+        onClose={() => setUpdatesOpen(false)}
+        onVersionChanged={setAppVersion}
+      />
     </div>
   );
 }

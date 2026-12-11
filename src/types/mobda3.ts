@@ -343,3 +343,37 @@ export interface AppSettings {
     aiDisclosure: boolean;
   };
 }
+
+export interface UpdateSourceConfig {
+  repo: string;
+  branch: string;
+}
+
+export interface UpdateBackupItem {
+  id: string;
+  version: string;
+  createdAt: string;
+  displayTime: string;
+  fileCount: number;
+  sizeBytes: number;
+  note?: string;
+}
+
+export interface UpdateCheckResult {
+  ok: boolean;
+  currentVersion: string;
+  latestVersion?: string;
+  latestCommitSha?: string;
+  commitMessage?: string;
+  publishedAt?: string;
+  updateAvailable: boolean;
+  source: UpdateSourceConfig;
+  error?: string;
+}
+
+export interface UpdateStatusResponse {
+  currentVersion: string;
+  source: UpdateSourceConfig;
+  backups: UpdateBackupItem[];
+}
+

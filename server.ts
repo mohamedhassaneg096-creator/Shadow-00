@@ -12,6 +12,17 @@ import {
   runStdinCommand,
   validateExternalApiUrl,
 } from './server/localTools';
+import {
+  applyUpdateFromGithub,
+  applyUpdateFromZipBuffer,
+  checkForUpdates,
+  createBackupSnapshot,
+  deleteBackup,
+  getBackupArchivePath,
+  getUpdateStatus,
+  restoreBackup,
+  setUpdateSource,
+} from './server/updatesManager';
 import type { AgentId, TranscriptionProvider } from './src/types/mobda3';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -237,6 +248,104 @@ app.post('/api/system/test-higgsfield', async (req, res) => {
     });
   } catch (err) {
     res.status(400).json({ ok: false, error: getErrMessage(err) });
+  }
+});
+
+// Updates & Version Backup Management APIs (old backups stay until user explicitly deletes them)
+app.get('/api/updates/status', (_req, res) => {
+  try {
+    res.json(getUpdateStatus());
+  } catch (err) {
+    res.status(500).json({ error: getErrMessage(err) });
+  }
+});
+
+app.post('/api/updates/source', (req, res) => {
+  try {
+    const { repo = '', branch = 'main' } = req.body || {};
+    res.json(setUpdateSource(repo, branch));
+  } catch (err) {
+    res.status(400).json({ error: getErrMessage(err) });
+  }
+});
+
+app.post('/api/updates/check', async (_req, res) => {
+  try {
+    const result = await checkForUpdates();
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({ ok: false, error: getErrMessage(err), updateAvailable: false });
+  }
+});
+
+app.post('/api/updates/backup', async (req, res) => {
+  try {
+    const { version, note } = req.body || {};
+    const out = await createBackupSnapshot(version, note || 'نسخة احتياطية يدوية');
+    res.json(out);
+  } catch (err) {
+    res.status(500).json({ error: getErrMessage(err) });
+  }
+});
+
+app.post('/api/updates/restore', async (req, res) => {
+  try {
+    const { backupId = '' } = req.body || {};
+    const out = await restoreBackup(String(backupId));
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: getErrMessage(err) });
+  }
+});
+
+app.delete('/api/updates/backup/:id', (req, res) => {
+  try {
+    const out = deleteBackup(String(req.params.id || ''));
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: getErrMessage(err) });
+  }
+});
+
+app.get('/api/updates/backup/:id/download', (req, res) => {
+  try {
+    const { path: filePath, filename } = getBackupArchivePath(String(req.params.id || ''));
+    res.download(filePath, filename);
+  } catch (err) {
+    res.status(404).json({ error: getErrMessage(err) });
+  }
+});
+
+app.post('/api/updates/install-github', async (req, res) => {
+  try {
+    const { targetVersion } = req.body || {};
+    const out = await applyUpdateFromGithub(targetVersion);
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: getErrMessage(err) });
+  }
+});
+
+app.post('/api/updates/upload', async (req, res) => {
+  try {
+    const { zipBase64 = '', version = '', note = '' } = req.body || {};
+    if (!zipBase64 || typeof zipBase64 !== 'string') {
+      res.status(400).json({ error: 'يرجى إرفاق ملف التحديث بصيغة ZIP.' });
+      return;
+    }
+    const buf = Buffer.from(zipBase64, 'base64');
+    if (buf.length > 35 * 1024 * 1024) {
+      res.status(400).json({ error: 'حجم ملف التحديث كبير جداً (الحد الأقصى 35 ميجابايت).' });
+      return;
+    }
+    const out = await applyUpdateFromZipBuffer(
+      buf,
+      String(version || '').trim() || '1.4.4',
+      note || 'نسخة تلقائية قبل التحديث من ملف'
+    );
+    res.json(out);
+  } catch (err) {
+    res.status(400).json({ error: getErrMessage(err) });
   }
 });
 
