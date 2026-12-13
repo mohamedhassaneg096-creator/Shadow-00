@@ -152,7 +152,7 @@ export async function runPipelineFrom(
           continue;
         }
 
-        appendStageLog(stage, 'جارٍ تحليل أسلوب الريفرنس والفريمات باستخدام Gemini...');
+        appendStageLog(stage, 'جارٍ تحليل أسلوب الريفرنس والفريمات...');
         const resp = await fetch('/api/pipeline/reference', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -162,6 +162,7 @@ export async function runPipelineFrom(
             refNotes: current.refNotes,
             refLang: current.refLang,
             defaultPalette: settings.look.palette,
+            agentConfig: settings.agent,
           }),
           signal: cb.signal,
         });
@@ -185,7 +186,10 @@ export async function runPipelineFrom(
           reference: { items, brief: data.brief },
           updatedAt: new Date().toISOString(),
         }));
-        appendStageLog(stage, 'تم استخلاص دليل الأسلوب البصري ولوحة الألوان بنجاح.');
+        appendStageLog(
+          stage,
+          `تم استخلاص دليل الأسلوب البصري ولوحة الألوان بنجاح${data.usedEngine ? ` (${data.usedEngine})` : ''}.`
+        );
       } else if (stage === 'script') {
         appendStageLog(stage, 'جارٍ كتابة السكريبت بالعامية المصرية...');
         cb.onScriptStream?.('');
@@ -215,6 +219,7 @@ export async function runPipelineFrom(
         const decoder = new TextDecoder();
         let buffer = '';
         let finalResult: Project['script'] | null = null;
+        let scriptEngine = '';
 
         while (true) {
           const { done, value } = await reader.read();
@@ -234,6 +239,7 @@ export async function runPipelineFrom(
             }
             if (payload.done && payload.result) {
               finalResult = payload.result;
+              if (payload.usedEngine) scriptEngine = String(payload.usedEngine);
             }
           }
         }
@@ -250,7 +256,10 @@ export async function runPipelineFrom(
           },
           updatedAt: new Date().toISOString(),
         }));
-        appendStageLog(stage, 'اكتمل تأليف السكريبت.');
+        appendStageLog(
+          stage,
+          `اكتمل تأليف السكريبت${scriptEngine ? ` (${scriptEngine})` : ''}.`
+        );
       } else if (stage === 'voice') {
         const latest = cb.getProject() || current;
         if (latest.voiceProvider === 'uploaded') {
@@ -355,6 +364,7 @@ export async function runPipelineFrom(
             duration: latest.duration || latest.seconds,
             referenceBrief: latest.reference?.brief,
             iconNames: ICON_NAMES,
+            agentConfig: settings.agent,
           }),
           signal: cb.signal,
         });
@@ -369,7 +379,7 @@ export async function runPipelineFrom(
         }));
         appendStageLog(
           stage,
-          `تم توليد ${data.storyboard.scenes.length} مشهداً حركياً بنجاح.`
+          `تم توليد ${data.storyboard.scenes.length} مشهداً حركياً بنجاح${data.usedEngine ? ` (${data.usedEngine})` : ''}.`
         );
       } else if (stage === 'render') {
         const latest = cb.getProject() || current;

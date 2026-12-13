@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import {
   detectHostCapabilities,
+  extractJsonObject,
+  listOpenAiCompatibleModels,
   LOCAL_BRIDGE_SCRIPT,
   runExternalAgentPrompt,
   runStdinCommand,
@@ -60,6 +62,43 @@ function requireApiKey(res: express.Response): boolean {
 function getErrMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return String(err);
+}
+
+async function resolvePipelineAgent(agentConfig: any): Promise<{
+  useExternal: boolean;
+  agentId: AgentId;
+}> {
+  const requested = String(agentConfig?.mode || 'auto');
+  if (requested === 'aistudio') {
+    return { useExternal: false, agentId: 'aistudio' };
+  }
+  if (requested !== 'auto') {
+    return { useExternal: true, agentId: requested as AgentId };
+  }
+  // auto mode: use AI Studio if GEMINI_API_KEY exists, otherwise automatically use ready API/agent replacement
+  if (process.env.GEMINI_API_KEY) {
+    return { useExternal: false, agentId: 'aistudio' };
+  }
+  const caps = await detectHostCapabilities(false, agentConfig?.bridgeUrl);
+  if (caps.recommendedAgent !== 'aistudio') {
+    return { useExternal: true, agentId: caps.recommendedAgent };
+  }
+  return { useExternal: false, agentId: 'aistudio' };
+}
+
+function buildExternalAgentArgs(agentId: AgentId, agentConfig: any) {
+  return {
+    agentId,
+    model: agentConfig?.model,
+    customCommand: agentConfig?.customCommand,
+    timeoutMinutes: agentConfig?.timeoutMinutes,
+    bridgeUrl: agentConfig?.bridgeUrl,
+    useLocalBridge: Boolean(agentConfig?.useLocalBridge),
+    manusCommand: agentConfig?.manusCommand,
+    freellmapiUrl: agentConfig?.freellmapiUrl,
+    customApiUrl: agentConfig?.customApiUrl,
+    customApiPreset: agentConfig?.customApiPreset,
+  };
 }
 
 function wavDurationSeconds(buf: Buffer): number {
@@ -186,11 +225,25 @@ app.post('/api/system/test-agent', async (req, res) => {
       customApiPreset,
     });
 
+    let availableModels: string[] = [];
+    if (target === 'custom_api' && (customApiUrl || process.env.OPENAI_BASE_URL)) {
+      availableModels = await listOpenAiCompatibleModels({
+        baseUrl: customApiUrl || process.env.OPENAI_BASE_URL || '',
+        preset: customApiPreset,
+      }).catch(() => []);
+    } else if (target === 'openrouter') {
+      availableModels = await listOpenAiCompatibleModels({
+        baseUrl: 'https://openrouter.ai/api/v1',
+        preset: 'openrouter',
+      }).catch(() => []);
+    }
+
     res.json({
       ok: true,
       agentId: target,
       usedEngine: out.engine,
       reply: out.text.slice(0, 120),
+      availableModels,
       latencyMs: Date.now() - started,
     });
   } catch (err) {
@@ -351,11 +404,12 @@ app.post('/api/updates/upload', async (req, res) => {
 
 // 1. Analyze Reference Videos / Topic
 app.post('/api/pipeline/reference', async (req, res) => {
-  if (!requireApiKey(res)) return;
   try {
-    const { topic, refs = [], refNotes = '', refLang = 'ar', defaultPalette } = req.body || {};
+    const { topic, refs = [], refNotes = '', refLang = 'ar', defaultPalette, agentConfig } = req.body || {};
+    const resolvedAgent = await resolvePipelineAgent(agentConfig);
 
     const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+    const imageDataUrls: string[] = [];
 
     for (const r of refs as Array<{
       kind: string;
@@ -367,6 +421,7 @@ app.post('/api/pipeline/reference', async (req, res) => {
         for (const frame of r.frames.slice(0, 6)) {
           const match = /^data:(image\/[a-zA-Z0-9+.-]+);base64,(.+)$/.exec(frame.dataUrl);
           if (match) {
+            imageDataUrls.push(frame.dataUrl);
             parts.push({
               inlineData: {
                 mimeType: match[1],
@@ -382,15 +437,14 @@ app.post('/api/pipeline/reference', async (req, res) => {
       .map((r, i) => `${i + 1}. ${r.kind === 'url' ? `رابط: ${r.url}` : `ملف فيديو: ${r.name}`}`)
       .join('\n');
 
-    parts.push({
-      text: `أنت محلل إخراج ومونتاج ريلز محترف لمنصة «مبدع».
+    const promptText = `أنت محلل إخراج ومونتاج ريلز محترف لمنصة «مبدع».
 الموضوع المطلوب للفيديو الجديد: "${topic || 'فيديو علمي قصير'}"
 ملاحظات المستخدم عما أعجبه في الريفرنس: "${refNotes || 'إيقاع سريع وخطّاف قوي ورسومات توضيحية واضحة'}"
 لغة الريفرنس: ${refLang === 'en' ? 'إنجليزي' : 'عربي'}
 الريفرنس المرفق:
 ${refSummaryText || 'لا يوجد ريفرنس محدد — أنشئ دليلاً بصرياً وإخراجياً متقناً يناسب الريلز العلمي العصري.'}
 
-حلل الفريمات المرفقة (إن وجدت) والريفرنس، وأعد كائن JSON دقيق بالعربية يصف:
+حلل الفريمات المرفقة (إن وجدت) والريفرنس، وأعد كائن JSON دقيق بالعربية فقط بدون أي مقدمات أو نصوص خارجه ويضم المفاتيح التالية:
 - summary: ملخص سريع لأسلوب الريفرنس (جملتان)
 - liked: أهم نقاط القوة التي جذبت المشاهد
 - hookStyle: أسلوب الخطّاف في أول 3 ثوانٍ
@@ -400,50 +454,67 @@ ${refSummaryText || 'لا يوجد ريفرنس محدد — أنشئ دليلا
 - voiceTone: نبرة الصوت والسرعة المناسبة
 - doThis: مصفوفة من 3 إلى 4 قواعد يجب تطبيقها في الفيديو الجديد
 - avoid: مصفوفة من 2 إلى 3 أخطاء يجب تجنبها
-- palette: لوحة ألوان Hex مستوحاة من الريفرنس (داكنة وعالية التباين للنصوص الفاتحة) تشمل: bg, card, film, el, tx, tx2, a, b, o, g, skin.`,
-    });
+- palette: لوحة ألوان Hex مستوحاة من الريفرنس (داكنة وعالية التباين للنصوص الفاتحة) تشمل: bg, card, film, el, tx, tx2, a, b, o, g, skin.`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: { parts },
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            summary: { type: Type.STRING },
-            liked: { type: Type.STRING },
-            hookStyle: { type: Type.STRING },
-            visualStyle: { type: Type.STRING },
-            pacing: { type: Type.STRING },
-            structure: { type: Type.ARRAY, items: { type: Type.STRING } },
-            voiceTone: { type: Type.STRING },
-            doThis: { type: Type.ARRAY, items: { type: Type.STRING } },
-            avoid: { type: Type.ARRAY, items: { type: Type.STRING } },
-            palette: {
-              type: Type.OBJECT,
-              properties: {
-                bg: { type: Type.STRING },
-                card: { type: Type.STRING },
-                film: { type: Type.STRING },
-                el: { type: Type.STRING },
-                tx: { type: Type.STRING },
-                tx2: { type: Type.STRING },
-                a: { type: Type.STRING },
-                b: { type: Type.STRING },
-                o: { type: Type.STRING },
-                g: { type: Type.STRING },
-                skin: { type: Type.STRING },
+    let parsed: Record<string, any> = {};
+    let usedEngine = 'AI Studio (Gemini)';
+
+    if (resolvedAgent.useExternal) {
+      const ext = await runExternalAgentPrompt({
+        ...buildExternalAgentArgs(resolvedAgent.agentId, agentConfig),
+        prompt: promptText,
+        systemPrompt: 'أنت محلل إخراج ريلز محترف. أرجع كائن JSON صالح فقط بدون أي نص خارجه.',
+        jsonMode: true,
+        images: imageDataUrls.slice(0, 4),
+      });
+      parsed = extractJsonObject(ext.text);
+      usedEngine = ext.engine;
+    } else {
+      if (!requireApiKey(res)) return;
+      parts.push({ text: promptText });
+
+      const response = await ai.models.generateContent({
+        model: agentConfig?.model || 'gemini-4-hydrogen',
+        contents: { parts },
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              liked: { type: Type.STRING },
+              hookStyle: { type: Type.STRING },
+              visualStyle: { type: Type.STRING },
+              pacing: { type: Type.STRING },
+              structure: { type: Type.ARRAY, items: { type: Type.STRING } },
+              voiceTone: { type: Type.STRING },
+              doThis: { type: Type.ARRAY, items: { type: Type.STRING } },
+              avoid: { type: Type.ARRAY, items: { type: Type.STRING } },
+              palette: {
+                type: Type.OBJECT,
+                properties: {
+                  bg: { type: Type.STRING },
+                  card: { type: Type.STRING },
+                  film: { type: Type.STRING },
+                  el: { type: Type.STRING },
+                  tx: { type: Type.STRING },
+                  tx2: { type: Type.STRING },
+                  a: { type: Type.STRING },
+                  b: { type: Type.STRING },
+                  o: { type: Type.STRING },
+                  g: { type: Type.STRING },
+                  skin: { type: Type.STRING },
+                },
               },
             },
+            required: ['summary', 'liked', 'hookStyle', 'visualStyle', 'pacing', 'structure', 'voiceTone', 'doThis', 'avoid', 'palette'],
           },
-          required: ['summary', 'liked', 'hookStyle', 'visualStyle', 'pacing', 'structure', 'voiceTone', 'doThis', 'avoid', 'palette'],
         },
-      },
-    });
+      });
+      parsed = JSON.parse((response.text ?? '{}').trim());
+    }
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
     const palette = {
       ...defaultPalette,
       ...(parsed.palette || {}),
@@ -451,9 +522,18 @@ ${refSummaryText || 'لا يوجد ريفرنس محدد — أنشئ دليلا
 
     res.json({
       brief: {
-        ...parsed,
+        summary: String(parsed.summary || ''),
+        liked: String(parsed.liked || ''),
+        hookStyle: String(parsed.hookStyle || ''),
+        visualStyle: String(parsed.visualStyle || ''),
+        pacing: String(parsed.pacing || ''),
+        structure: Array.isArray(parsed.structure) ? parsed.structure.map(String) : [],
+        voiceTone: String(parsed.voiceTone || ''),
+        doThis: Array.isArray(parsed.doThis) ? parsed.doThis.map(String) : [],
+        avoid: Array.isArray(parsed.avoid) ? parsed.avoid.map(String) : [],
         palette,
       },
+      usedEngine,
     });
   } catch (err) {
     res.status(500).json({ error: `فشل تحليل الريفرنس: ${getErrMessage(err)}` });
@@ -504,29 +584,23 @@ SOURCES: <مصدر علمي موثوق 1 | مصدر علمي موثوق 2>
 ...`;
 
     let fullText = '';
-    const requestedAgent = agentConfig?.mode || 'auto';
-    const useExternal =
-      requestedAgent !== 'auto' && requestedAgent !== 'aistudio';
+    let usedEngine = `AI Studio (${agentConfig?.model || 'gemini-4-hydrogen'})`;
+    const resolvedAgent = await resolvePipelineAgent(agentConfig);
+    const systemInstruction =
+      'أنت كاتب سكريبتات ريلز علمية محترف بالعامية المصرية. تكتب جملاً قصيرة جداً قابلة للرسم البصري، وتكتب الأرقام بالحروف العربية دائماً لينطقها الصوت بشكل صحيح، ولا تكتب أي حشو.';
 
-    if (useExternal) {
+    if (resolvedAgent.useExternal) {
       const ext = await runExternalAgentPrompt({
-        agentId: requestedAgent,
+        ...buildExternalAgentArgs(resolvedAgent.agentId, agentConfig),
         prompt,
-        model: agentConfig?.model,
-        customCommand: agentConfig?.customCommand,
-        timeoutMinutes: agentConfig?.timeoutMinutes,
-        bridgeUrl: agentConfig?.bridgeUrl,
-        useLocalBridge: agentConfig?.useLocalBridge,
-        manusCommand: agentConfig?.manusCommand,
-        freellmapiUrl: agentConfig?.freellmapiUrl,
-        customApiUrl: agentConfig?.customApiUrl,
-        customApiPreset: agentConfig?.customApiPreset,
+        systemPrompt: systemInstruction,
       });
       fullText = ext.text;
+      usedEngine = ext.engine;
       res.write(`data: ${JSON.stringify({ chunk: fullText, text: fullText })}\n\n`);
     } else {
       if (!process.env.GEMINI_API_KEY) {
-        res.write(`data: ${JSON.stringify({ error: 'مفتاح GEMINI_API_KEY غير مضبوط على الخادم. يمكنك تفعيل أداة محلية أو ضبط المفتاح.' })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: 'مفتاح GEMINI_API_KEY غير مضبوط على الخادم. يمكنك تفعيل OpenAI-Compatible API أو أداة محلية كبديل كامل.' })}\n\n`);
         res.end();
         return;
       }
@@ -534,8 +608,7 @@ SOURCES: <مصدر علمي موثوق 1 | مصدر علمي موثوق 2>
         model: agentConfig?.model || 'gemini-4-hydrogen',
         contents: prompt,
         config: {
-          systemInstruction:
-            'أنت كاتب سكريبتات ريلز علمية محترف بالعامية المصرية. تكتب جملاً قصيرة جداً قابلة للرسم البصري، وتكتب الأرقام بالحروف العربية دائماً لينطقها الصوت بشكل صحيح، ولا تكتب أي حشو.',
+          systemInstruction,
         },
       });
 
@@ -583,6 +656,7 @@ SOURCES: <مصدر علمي موثوق 1 | مصدر علمي موثوق 2>
     res.write(
       `data: ${JSON.stringify({
         done: true,
+        usedEngine,
         result: { title, hook, sources, script: scriptBody },
       })}\n\n`
     );
@@ -704,26 +778,29 @@ app.post('/api/pipeline/timing', async (req, res) => {
     }
 
     if (!directWords && (uploadedAudio || provider === 'gemini') && audioBase64 && provider !== 'aligned_fast') {
-      if (!requireApiKey(res)) return;
-      const transcribeResp = await ai.models.generateContent({
-        model: 'gemini-3.5-transcribe',
-        contents: {
-          parts: [
-            {
-              inlineData: {
-                mimeType,
-                data: audioBase64,
+      if (process.env.GEMINI_API_KEY) {
+        const transcribeResp = await ai.models.generateContent({
+          model: 'gemini-3.5-transcribe',
+          contents: {
+            parts: [
+              {
+                inlineData: {
+                  mimeType,
+                  data: audioBase64,
+                },
               },
-            },
-            {
-              text: 'فرّغ هذا الصوت بدقة كاملة كما نُطق باللغة العربية دون تلخيص أو إضافة أي تعليقات.',
-            },
-          ],
-        },
-      });
-      const transcribed = (transcribeResp.text ?? '').trim();
-      if (transcribed) {
-        textToAlign = transcribed;
+              {
+                text: 'فرّغ هذا الصوت بدقة كاملة كما نُطق باللغة العربية دون تلخيص أو إضافة أي تعليقات.',
+              },
+            ],
+          },
+        });
+        const transcribed = (transcribeResp.text ?? '').trim();
+        if (transcribed) {
+          textToAlign = transcribed;
+        }
+      } else if (provider === 'gemini') {
+        if (!requireApiKey(res)) return;
       }
     }
 
@@ -739,7 +816,11 @@ app.post('/api/pipeline/timing', async (req, res) => {
       words,
       duration: Number(duration.toFixed(2)),
       transcribedText: uploadedAudio ? textToAlign : undefined,
-      usedEngine: directWords ? 'faster-whisper (محلي)' : provider === 'aligned_fast' ? 'المزامنة الفورية' : 'Gemini 3.5 Transcribe',
+      usedEngine: directWords
+        ? 'faster-whisper (محلي)'
+        : provider === 'aligned_fast' || !process.env.GEMINI_API_KEY
+        ? 'المزامنة الفورية'
+        : 'Gemini 3.5 Transcribe',
     });
   } catch (err) {
     res.status(500).json({ error: `فشل استخراج توقيت الكلمات: ${getErrMessage(err)}` });
@@ -748,7 +829,6 @@ app.post('/api/pipeline/timing', async (req, res) => {
 
 // 5. Generate Synchronized Motion Storyboard (18+ Template Scene Types)
 app.post('/api/pipeline/storyboard', async (req, res) => {
-  if (!requireApiKey(res)) return;
   try {
     const {
       topic,
@@ -757,7 +837,10 @@ app.post('/api/pipeline/storyboard', async (req, res) => {
       duration = 30,
       referenceBrief,
       iconNames = [],
+      agentConfig,
     } = req.body || {};
+
+    const resolvedAgent = await resolvePipelineAgent(agentConfig);
 
     const wordList = (words as Array<{ w: string; s: number; e: number }>)
       .map((item, idx) => `${idx}:${item.w}`)
@@ -798,213 +881,228 @@ ${(iconNames as string[]).join(', ')}
 قواعد مهمة:
 - كل فهرس كلمة (at, word, verdictWord, subWord) يجب أن يكون رقماً صحيحاً بين 0 و ${Math.max(0, words.length - 1)}.
 - اجعل قيم at مرتبة تصاعدياً وتبدأ بـ 0.
-- أضف accents: مصفوفة من 4–10 أزواج [wordIndex, tone] لتمييز كلمات مهمة بألوان ("a" برتقالي، "b" سماوي، "o" أحمر، "g" أخضر، "u" خط تحتي).
-- اكتب كل التسميات والنصوص باللغة العربية القصيرة الواضحة (2–5 كلمات للتسمية).`;
+- أضف accents: مصفوفة من 4–10 أشياء { wordIndex, tone } لتمييز كلمات مهمة بألوان ("a" برتقالي، "b" سماوي، "o" أحمر، "g" أخضر، "u" خط تحتي).
+- اكتب كل التسميات والنصوص باللغة العربية القصيرة الواضحة (2–5 كلمات للتسمية).
+- أرجع كائن JSON فقط يحتوي على "scenes" و "accents".`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: prompt,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            scenes: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  type: { type: Type.STRING },
-                  at: { type: Type.INTEGER },
-                  icon: { type: Type.STRING },
-                  hero: {
-                    type: Type.OBJECT,
-                    properties: {
-                      icon: { type: Type.STRING },
-                      side: { type: Type.ARRAY, items: { type: Type.STRING } },
-                    },
-                  },
-                  items: {
-                    type: Type.ARRAY,
-                    items: {
+    let raw: Record<string, any> = {};
+    let usedEngine = `AI Studio (${agentConfig?.model || 'gemini-4-hydrogen'})`;
+
+    if (resolvedAgent.useExternal) {
+      const ext = await runExternalAgentPrompt({
+        ...buildExternalAgentArgs(resolvedAgent.agentId, agentConfig),
+        prompt,
+        systemPrompt: 'أنت مخرج موشن جرافيك محترف. أرجع كائن JSON صالح فقط يحتوي على scenes و accents بدون أي نص خارجه.',
+        jsonMode: true,
+      });
+      raw = extractJsonObject(ext.text);
+      usedEngine = ext.engine;
+    } else {
+      if (!requireApiKey(res)) return;
+      const response = await ai.models.generateContent({
+        model: agentConfig?.model || 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.MEDIUM },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              scenes: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    type: { type: Type.STRING },
+                    at: { type: Type.INTEGER },
+                    icon: { type: Type.STRING },
+                    hero: {
                       type: Type.OBJECT,
                       properties: {
                         icon: { type: Type.STRING },
-                        text: { type: Type.STRING },
-                        tone: { type: Type.STRING },
-                        word: { type: Type.INTEGER },
+                        side: { type: Type.ARRAY, items: { type: Type.STRING } },
                       },
                     },
-                  },
-                  steps: {
-                    type: Type.ARRAY,
                     items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        icon: { type: Type.STRING },
-                        text: { type: Type.STRING },
-                        word: { type: Type.INTEGER },
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          icon: { type: Type.STRING },
+                          text: { type: Type.STRING },
+                          tone: { type: Type.STRING },
+                          word: { type: Type.INTEGER },
+                        },
                       },
                     },
-                  },
-                  left: {
-                    type: Type.OBJECT,
-                    properties: {
-                      icon: { type: Type.STRING },
-                      text: { type: Type.STRING },
-                      word: { type: Type.INTEGER },
-                    },
-                  },
-                  right: {
-                    type: Type.OBJECT,
-                    properties: {
-                      icon: { type: Type.STRING },
-                      text: { type: Type.STRING },
-                      word: { type: Type.INTEGER },
-                    },
-                  },
-                  wrong: { type: Type.STRING },
-                  verdictWord: { type: Type.INTEGER },
-                  kind: { type: Type.STRING },
-                  value: { type: Type.NUMBER },
-                  unit: { type: Type.STRING },
-                  label: { type: Type.STRING },
-                  color: { type: Type.STRING },
-                  word: { type: Type.INTEGER },
-                  symbol: { type: Type.STRING },
-                  sub: { type: Type.STRING },
-                  subWord: { type: Type.INTEGER },
-                  icons: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  stat: {
-                    type: Type.OBJECT,
-                    properties: {
-                      big: { type: Type.STRING },
-                      text: { type: Type.STRING },
-                    },
-                  },
-                  points: { type: Type.ARRAY, items: { type: Type.STRING } },
-                  extra: { type: Type.STRING },
-                  organs: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        name: { type: Type.STRING },
-                        label: { type: Type.STRING },
-                        tone: { type: Type.STRING },
-                        word: { type: Type.INTEGER },
+                    steps: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          icon: { type: Type.STRING },
+                          text: { type: Type.STRING },
+                          word: { type: Type.INTEGER },
+                        },
                       },
                     },
-                  },
-                  levels: {
-                    type: Type.ARRAY,
-                    items: {
+                    left: {
                       type: Type.OBJECT,
                       properties: {
-                        icon: { type: Type.STRING },
-                        label: { type: Type.STRING },
-                        word: { type: Type.INTEGER },
-                      },
-                    },
-                  },
-                  from: {
-                    type: Type.OBJECT,
-                    properties: {
-                      icon: { type: Type.STRING },
-                      label: { type: Type.STRING },
-                      word: { type: Type.INTEGER },
-                    },
-                  },
-                  to: {
-                    type: Type.OBJECT,
-                    properties: {
-                      icon: { type: Type.STRING },
-                      label: { type: Type.STRING },
-                      word: { type: Type.INTEGER },
-                    },
-                  },
-                  barrier: {
-                    type: Type.OBJECT,
-                    properties: {
-                      label: { type: Type.STRING },
-                      word: { type: Type.INTEGER },
-                      pass: { type: Type.NUMBER },
-                    },
-                  },
-                  center: { type: Type.STRING },
-                  stages: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        icon: { type: Type.STRING },
-                        label: { type: Type.STRING },
-                        word: { type: Type.INTEGER },
-                      },
-                    },
-                  },
-                  events: {
-                    type: Type.ARRAY,
-                    items: {
-                      type: Type.OBJECT,
-                      properties: {
-                        year: { type: Type.STRING },
                         icon: { type: Type.STRING },
                         text: { type: Type.STRING },
                         word: { type: Type.INTEGER },
                       },
                     },
-                  },
-                  bars: {
-                    type: Type.ARRAY,
-                    items: {
+                    right: {
                       type: Type.OBJECT,
                       properties: {
-                        label: { type: Type.STRING },
-                        value: { type: Type.NUMBER },
                         icon: { type: Type.STRING },
-                        tone: { type: Type.STRING },
+                        text: { type: Type.STRING },
                         word: { type: Type.INTEGER },
                       },
                     },
-                  },
-                  layers: {
-                    type: Type.ARRAY,
-                    items: {
+                    wrong: { type: Type.STRING },
+                    verdictWord: { type: Type.INTEGER },
+                    kind: { type: Type.STRING },
+                    value: { type: Type.NUMBER },
+                    unit: { type: Type.STRING },
+                    label: { type: Type.STRING },
+                    color: { type: Type.STRING },
+                    word: { type: Type.INTEGER },
+                    symbol: { type: Type.STRING },
+                    sub: { type: Type.STRING },
+                    subWord: { type: Type.INTEGER },
+                    icons: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    stat: {
                       type: Type.OBJECT,
                       properties: {
-                        label: { type: Type.STRING },
+                        big: { type: Type.STRING },
+                        text: { type: Type.STRING },
+                      },
+                    },
+                    points: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    extra: { type: Type.STRING },
+                    organs: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          name: { type: Type.STRING },
+                          label: { type: Type.STRING },
+                          tone: { type: Type.STRING },
+                          word: { type: Type.INTEGER },
+                        },
+                      },
+                    },
+                    levels: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          icon: { type: Type.STRING },
+                          label: { type: Type.STRING },
+                          word: { type: Type.INTEGER },
+                        },
+                      },
+                    },
+                    from: {
+                      type: Type.OBJECT,
+                      properties: {
                         icon: { type: Type.STRING },
-                        tone: { type: Type.STRING },
+                        label: { type: Type.STRING },
                         word: { type: Type.INTEGER },
                       },
                     },
+                    to: {
+                      type: Type.OBJECT,
+                      properties: {
+                        icon: { type: Type.STRING },
+                        label: { type: Type.STRING },
+                        word: { type: Type.INTEGER },
+                      },
+                    },
+                    barrier: {
+                      type: Type.OBJECT,
+                      properties: {
+                        label: { type: Type.STRING },
+                        word: { type: Type.INTEGER },
+                        pass: { type: Type.NUMBER },
+                      },
+                    },
+                    center: { type: Type.STRING },
+                    stages: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          icon: { type: Type.STRING },
+                          label: { type: Type.STRING },
+                          word: { type: Type.INTEGER },
+                        },
+                      },
+                    },
+                    events: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          year: { type: Type.STRING },
+                          icon: { type: Type.STRING },
+                          text: { type: Type.STRING },
+                          word: { type: Type.INTEGER },
+                        },
+                      },
+                    },
+                    bars: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          label: { type: Type.STRING },
+                          value: { type: Type.NUMBER },
+                          icon: { type: Type.STRING },
+                          tone: { type: Type.STRING },
+                          word: { type: Type.INTEGER },
+                        },
+                      },
+                    },
+                    layers: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          label: { type: Type.STRING },
+                          icon: { type: Type.STRING },
+                          tone: { type: Type.STRING },
+                          word: { type: Type.INTEGER },
+                        },
+                      },
+                    },
+                    min: { type: Type.NUMBER },
+                    max: { type: Type.NUMBER },
                   },
-                  min: { type: Type.NUMBER },
-                  max: { type: Type.NUMBER },
+                  required: ['type', 'at'],
                 },
-                required: ['type', 'at'],
+              },
+              accents: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    wordIndex: { type: Type.INTEGER },
+                    tone: { type: Type.STRING },
+                  },
+                  required: ['wordIndex', 'tone'],
+                },
               },
             },
-            accents: {
-              type: Type.ARRAY,
-              items: {
-                type: Type.OBJECT,
-                properties: {
-                  wordIndex: { type: Type.INTEGER },
-                  tone: { type: Type.STRING },
-                },
-                required: ['wordIndex', 'tone'],
-              },
-            },
+            required: ['scenes'],
           },
-          required: ['scenes'],
         },
-      },
-    });
-
-    const raw = JSON.parse((response.text ?? '{}').trim());
+      });
+      raw = JSON.parse((response.text ?? '{}').trim());
+    }
     const maxWord = Math.max(0, words.length - 1);
     const clampIdx = (n: unknown, fallback = 0) => {
       const v = typeof n === 'number' && Number.isFinite(n) ? Math.round(n) : fallback;
@@ -1016,13 +1114,13 @@ ${(iconNames as string[]).join(', ')}
     const safeIcon = (name: unknown, fb = 'question') =>
       typeof name === 'string' && allowedIcons.has(name) ? name : fb;
 
-    const scenes = (Array.isArray(raw.scenes) ? raw.scenes : [])
+    const scenes: Array<Record<string, any>> = (Array.isArray(raw.scenes) ? raw.scenes : [])
       .map((sc: Record<string, any>) => ({
         ...sc,
         at: clampIdx(sc.at, 0),
         icon: sc.icon ? safeIcon(sc.icon) : undefined,
       }))
-      .sort((a: { at: number }, b: { at: number }) => a.at - b.at);
+      .sort((a: Record<string, any>, b: Record<string, any>) => a.at - b.at);
 
     if (scenes.length === 0) {
       scenes.push({
@@ -1046,14 +1144,16 @@ ${(iconNames as string[]).join(', ')}
 
     const validTones = new Set(['a', 'b', 'o', 'g', 'u']);
     const accents: Array<[number, string]> = (Array.isArray(raw.accents) ? raw.accents : [])
-      .map((a: { wordIndex?: number; tone?: string }) => [
-        clampIdx(a.wordIndex, 0),
-        validTones.has(String(a.tone)) ? String(a.tone) : 'a',
-      ] as [number, string]);
+      .map((a: any) =>
+        Array.isArray(a)
+          ? ([clampIdx(a[0], 0), validTones.has(String(a[1])) ? String(a[1]) : 'a'] as [number, string])
+          : ([clampIdx(a?.wordIndex, 0), validTones.has(String(a?.tone)) ? String(a?.tone) : 'a'] as [number, string])
+      );
 
     res.json({
       storyboard: { scenes, accents },
       warnings,
+      usedEngine,
     });
   } catch (err) {
     res.status(500).json({ error: `فشل تصميم المشاهد: ${getErrMessage(err)}` });
@@ -1062,38 +1162,61 @@ ${(iconNames as string[]).join(', ')}
 
 // 6. Generate YouTube Shorts Publish Metadata
 app.post('/api/pipeline/publish-meta', async (req, res) => {
-  if (!requireApiKey(res)) return;
   try {
-    const { topic, title, script = '', tags = '', shortsTag = true } = req.body || {};
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `اكتب بيانات نشر يوتيوب شورتس باللغة العربية لهذا الفيديو:
+    const { topic, title, script = '', tags = '', shortsTag = true, agentConfig } = req.body || {};
+    const resolvedAgent = await resolvePipelineAgent(agentConfig);
+
+    const prompt = `اكتب بيانات نشر يوتيوب شورتس باللغة العربية لهذا الفيديو:
 العنوان المبدئي: "${title || topic}"
 السكريبت:
 ${script}
 
 الوسوم الافتراضية: ${tags}
-أعد JSON يحتوي على:
+أعد كائن JSON فقط بدون أي نص خارجه يحتوي على:
 - title: عنوان يوتيوب جذاب أقل من 85 حرف
 - description: وصف قصير مشوق في 3 أسطر مع دعوة للاشتراك${shortsTag ? ' وهاشتاج #Shorts' : ''}
-- tags: وسوم مفصولة بفاصلة`,
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            title: { type: Type.STRING },
-            description: { type: Type.STRING },
-            tags: { type: Type.STRING },
-          },
-          required: ['title', 'description', 'tags'],
-        },
-      },
-    });
+- tags: وسوم مفصولة بفاصلة`;
 
-    const parsed = JSON.parse((response.text ?? '{}').trim());
-    res.json(parsed);
+    let parsed: Record<string, any> = {};
+    let usedEngine = `AI Studio (${agentConfig?.model || 'gemini-4-hydrogen'})`;
+
+    if (resolvedAgent.useExternal) {
+      const ext = await runExternalAgentPrompt({
+        ...buildExternalAgentArgs(resolvedAgent.agentId, agentConfig),
+        prompt,
+        systemPrompt: 'أنت خبير نشر يوتيوب شورتس. أرجع كائن JSON صالح فقط بدون أي نص خارجه.',
+        jsonMode: true,
+      });
+      parsed = extractJsonObject(ext.text);
+      usedEngine = ext.engine;
+    } else {
+      if (!requireApiKey(res)) return;
+      const response = await ai.models.generateContent({
+        model: agentConfig?.model || 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              title: { type: Type.STRING },
+              description: { type: Type.STRING },
+              tags: { type: Type.STRING },
+            },
+            required: ['title', 'description', 'tags'],
+          },
+        },
+      });
+      parsed = JSON.parse((response.text ?? '{}').trim());
+    }
+
+    res.json({
+      title: String(parsed.title || title || topic || ''),
+      description: String(parsed.description || ''),
+      tags: Array.isArray(parsed.tags) ? parsed.tags.join(', ') : String(parsed.tags || tags || ''),
+      usedEngine,
+    });
   } catch (err) {
     res.status(500).json({ error: `فشل تجهيز بيانات النشر: ${getErrMessage(err)}` });
   }

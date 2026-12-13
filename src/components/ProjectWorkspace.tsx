@@ -274,6 +274,7 @@ export function ProjectWorkspace({
           script: project.script?.script || '',
           tags: project.publish.tags || settings.youtube.tags,
           shortsTag: project.publish.shortsTag,
+          agentConfig: settings.agent,
         }),
       });
       const data = await resp.json();

@@ -43,7 +43,55 @@ export function validateExternalApiUrl(rawUrl: string): URL {
       throw new Error('لا يُسمح بالاتصال بعناوين IPv6 الداخلية من الخادم.');
     }
   }
+  if (parsed.username || parsed.password) {
+    throw new Error('لا يُسمح بتضمين بيانات اعتماد داخل رابط الـ API.');
+  }
   return parsed;
+}
+
+export function normalizeOpenAiEndpoint(
+  rawBaseUrl: string,
+  suffix: 'chat/completions' | 'models'
+): URL {
+  const cleaned = rawBaseUrl.trim().replace(/\/+$/, '');
+  if (!cleaned) {
+    throw new Error('يرجى إدخال OpenAI Base URL أولاً.');
+  }
+  const base = validateExternalApiUrl(cleaned);
+  let p = base.pathname.replace(/\/+$/, '');
+
+  // Strip trailing known endpoints so we can cleanly target chat/completions or models
+  if (p.endsWith('/chat/completions')) {
+    p = p.slice(0, -'/chat/completions'.length);
+  } else if (p.endsWith('/models')) {
+    p = p.slice(0, -'/models'.length);
+  }
+
+  // If user pasted just the origin (e.g. https://api.openai.com), add /v1 automatically
+  if (!p) {
+    p = '/v1';
+  }
+
+  base.pathname = `${p}/${suffix}`;
+  base.search = '';
+  base.hash = '';
+  return base;
+}
+
+export function extractJsonObject<T = Record<string, any>>(rawText: string): T {
+  const trimmed = rawText.trim();
+  const fenceMatch = /```(?:json)?\s*([\s\S]*?)```/i.exec(trimmed);
+  const candidate = (fenceMatch ? fenceMatch[1] : trimmed).trim();
+  try {
+    return JSON.parse(candidate) as T;
+  } catch {
+    const start = candidate.indexOf('{');
+    const end = candidate.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      return JSON.parse(candidate.slice(start, end + 1)) as T;
+    }
+    throw new Error('لم يُرجع النموذج بصيغة JSON صالحة. جرّب موديلاً أقوى أو أعد المحاولة.');
+  }
 }
 
 export function validateBridgeUrl(rawUrl: string): URL | null {
@@ -157,21 +205,49 @@ export async function detectHostCapabilities(
     playwrightReady = false;
   }
 
+  const hasOpenAiKey = Boolean(process.env.OPENAI_API_KEY);
   const hasOpenRouterKey = Boolean(process.env.OPENROUTER_API_KEY);
   const hasFreeLlmKey = Boolean(process.env.FREELLMAPI_KEY);
-  const hasCustomApiKey = Boolean(
-    process.env.CUSTOM_LLM_API_KEY ||
-      process.env.GROQ_API_KEY ||
-      process.env.DEEPSEEK_API_KEY ||
-      process.env.TOGETHER_API_KEY ||
-      process.env.MISTRAL_API_KEY ||
-      process.env.OPENAI_API_KEY
+  const hasGroqKey = Boolean(process.env.GROQ_API_KEY);
+  const hasDeepSeekKey = Boolean(process.env.DEEPSEEK_API_KEY);
+  const hasTogetherKey = Boolean(process.env.TOGETHER_API_KEY);
+  const hasMistralKey = Boolean(process.env.MISTRAL_API_KEY);
+  const hasCustomKey = Boolean(process.env.CUSTOM_LLM_API_KEY);
+  const hasAnyCustomApiKey = Boolean(
+    hasCustomKey ||
+      hasOpenAiKey ||
+      hasOpenRouterKey ||
+      hasGroqKey ||
+      hasDeepSeekKey ||
+      hasTogetherKey ||
+      hasMistralKey
   );
+
+  let serverOpenAiBaseUrl = '';
+  if (process.env.OPENAI_BASE_URL?.trim()) {
+    try {
+      serverOpenAiBaseUrl = validateExternalApiUrl(process.env.OPENAI_BASE_URL).toString().replace(/\/+$/, '');
+    } catch {
+      serverOpenAiBaseUrl = '';
+    }
+  }
 
   const caps: SystemCapabilities = {
     checkedAt: new Date().toISOString(),
     bridgeConnected: false,
     bridgeUrl,
+    apiKeysStatus: {
+      gemini: hasGeminiKey,
+      openrouter: hasOpenRouterKey,
+      freellmapi: hasFreeLlmKey,
+      openai: hasOpenAiKey,
+      groq: hasGroqKey,
+      deepseek: hasDeepSeekKey,
+      together: hasTogetherKey,
+      mistral: hasMistralKey,
+      custom: hasCustomKey,
+    },
+    serverOpenAiBaseUrl: serverOpenAiBaseUrl || undefined,
     agents: {
       aistudio: {
         id: 'aistudio',
@@ -207,14 +283,14 @@ export async function detectHostCapabilities(
       },
       custom_api: {
         id: 'custom_api',
-        name: 'أي API أخرى',
+        name: 'API متوافق (بديل كامل)',
         installed: true,
-        ready: hasCustomApiKey,
+        ready: hasAnyCustomApiKey,
         version: 'OpenAI-Compatible',
         source: 'cloud',
-        note: hasCustomApiKey
-          ? 'مفتاح المزود مضبوط على الخادم'
-          : 'أضف مفتاح المزود (مثل GROQ_API_KEY أو CUSTOM_LLM_API_KEY) في Secrets',
+        note: hasAnyCustomApiKey
+          ? 'مفتاح المزود مضبوط على الخادم ويعمل كبديل كامل للإيجنت'
+          : 'أضف OPENAI_API_KEY أو CUSTOM_LLM_API_KEY في Secrets بالمنصة',
       },
       claude,
       codex,
@@ -298,9 +374,13 @@ export async function detectHostCapabilities(
     }
   }
 
-  // Recommend best ready agent (prefer AI Studio if ready, else first installed CLI)
+  // Recommend best ready agent (prefer AI Studio if ready, else ready API replacement, else first installed CLI)
   if (caps.agents.aistudio.ready) {
     caps.recommendedAgent = 'aistudio';
+  } else if (caps.agents.custom_api.ready) {
+    caps.recommendedAgent = 'custom_api';
+  } else if (caps.agents.openrouter.ready) {
+    caps.recommendedAgent = 'openrouter';
   } else {
     const firstLocal = (['manus', 'claude', 'codex', 'gemini_cli', 'ollama'] as AgentId[]).find(
       (k) => caps.agents[k].installed
@@ -382,24 +462,166 @@ function extractTextFromApiResponse(data: any): string {
 }
 
 function resolveCustomApiKey(preset?: string): string | undefined {
+  if (preset === 'openai' && process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY;
+  if (preset === 'openrouter' && process.env.OPENROUTER_API_KEY) return process.env.OPENROUTER_API_KEY;
   if (preset === 'groq' && process.env.GROQ_API_KEY) return process.env.GROQ_API_KEY;
   if (preset === 'deepseek' && process.env.DEEPSEEK_API_KEY) return process.env.DEEPSEEK_API_KEY;
   if (preset === 'together' && process.env.TOGETHER_API_KEY) return process.env.TOGETHER_API_KEY;
   if (preset === 'mistral' && process.env.MISTRAL_API_KEY) return process.env.MISTRAL_API_KEY;
-  if (preset === 'openai' && process.env.OPENAI_API_KEY) return process.env.OPENAI_API_KEY;
   return (
     process.env.CUSTOM_LLM_API_KEY ||
+    process.env.OPENAI_API_KEY ||
+    process.env.OPENROUTER_API_KEY ||
     process.env.GROQ_API_KEY ||
     process.env.DEEPSEEK_API_KEY ||
     process.env.TOGETHER_API_KEY ||
-    process.env.MISTRAL_API_KEY ||
-    process.env.OPENAI_API_KEY
+    process.env.MISTRAL_API_KEY
   );
+}
+
+function formatOpenAiHttpError(status: number, data: any, label: string): string {
+  const apiMsg = data?.error?.message || data?.message || '';
+  if (status === 401 || status === 403) {
+    return `تم رفض المفتاح من ${label} (${status}). تأكد من ضبط المفتاح الصحيح في إعدادات Secrets بالمنصة${apiMsg ? `: ${apiMsg}` : '.'}`;
+  }
+  if (status === 404) {
+    return `المسار غير موجود في ${label} (404). راجع رابط OpenAI Base URL (مثال: https://api.openai.com/v1).`;
+  }
+  if (status === 429) {
+    return `تم تجاوز حد الطلبات في ${label} (429). حاول بعد قليل${apiMsg ? `: ${apiMsg}` : '.'}`;
+  }
+  return apiMsg || `خطأ من ${label} (${status})`;
+}
+
+function sanitizeImageDataUrls(images?: string[]): string[] {
+  if (!Array.isArray(images)) return [];
+  const safe: string[] = [];
+  for (const img of images.slice(0, 4)) {
+    if (
+      typeof img === 'string' &&
+      /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/.test(img.trim())
+    ) {
+      safe.push(img.trim());
+    }
+  }
+  return safe;
+}
+
+async function callOpenAiCompatibleChat(opts: {
+  endpoint: URL;
+  apiKey?: string;
+  model: string;
+  prompt: string;
+  systemPrompt?: string;
+  jsonMode?: boolean;
+  images?: string[];
+  extraHeaders?: Record<string, string>;
+  timeoutMs: number;
+  label: string;
+}): Promise<{ text: string; engine: string }> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(opts.extraHeaders || {}),
+  };
+  if (opts.apiKey) headers.Authorization = `Bearer ${opts.apiKey}`;
+
+  const safeImages = sanitizeImageDataUrls(opts.images);
+
+  const buildBody = (useJsonMode: boolean, includeImages: boolean) => {
+    const messages: Array<{ role: string; content: any }> = [];
+    if (opts.systemPrompt) {
+      messages.push({ role: 'system', content: opts.systemPrompt });
+    }
+    if (includeImages && safeImages.length > 0) {
+      messages.push({
+        role: 'user',
+        content: [
+          { type: 'text', text: opts.prompt },
+          ...safeImages.map((url) => ({
+            type: 'image_url',
+            image_url: { url },
+          })),
+        ],
+      });
+    } else {
+      messages.push({ role: 'user', content: opts.prompt });
+    }
+
+    const body: Record<string, any> = {
+      model: opts.model,
+      messages,
+    };
+    if (useJsonMode) {
+      body.response_format = { type: 'json_object' };
+    }
+    return body;
+  };
+
+  let attemptJsonMode = Boolean(opts.jsonMode);
+  let attemptImages = safeImages.length > 0;
+
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const resp = await fetch(opts.endpoint.toString(), {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(buildBody(attemptJsonMode, attemptImages)),
+      redirect: 'error',
+      signal: AbortSignal.timeout(opts.timeoutMs),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (resp.ok) {
+      const text = extractTextFromApiResponse(data);
+      if (!text) throw new Error(`لم يُرجع ${opts.label} أي نص.`);
+      return { text, engine: `${opts.label} (${opts.model})` };
+    }
+    const errText = String(data?.error?.message || data?.message || '').toLowerCase();
+    // Graceful retry if provider/model does not support response_format or vision images
+    if (resp.status === 400 && attemptJsonMode && (errText.includes('response_format') || errText.includes('json'))) {
+      attemptJsonMode = false;
+      continue;
+    }
+    if (
+      (resp.status === 400 || resp.status === 422) &&
+      attemptImages &&
+      (errText.includes('image') || errText.includes('vision') || errText.includes('content') || errText.includes('multimodal'))
+    ) {
+      attemptImages = false;
+      continue;
+    }
+    throw new Error(formatOpenAiHttpError(resp.status, data, opts.label));
+  }
+  throw new Error(`تعذر إتمام الطلب عبر ${opts.label}.`);
+}
+
+export async function listOpenAiCompatibleModels(params: {
+  baseUrl: string;
+  preset?: string;
+}): Promise<string[]> {
+  const endpoint = normalizeOpenAiEndpoint(params.baseUrl, 'models');
+  const apiKey = resolveCustomApiKey(params.preset);
+  const headers: Record<string, string> = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const resp = await fetch(endpoint.toString(), {
+    method: 'GET',
+    headers,
+    redirect: 'error',
+    signal: AbortSignal.timeout(4000),
+  });
+  if (!resp.ok) return [];
+  const data = await resp.json().catch(() => ({}));
+  const list = Array.isArray(data?.data) ? data.data : [];
+  return list
+    .map((item: any) => String(item?.id || '').trim())
+    .filter(Boolean)
+    .slice(0, 12);
 }
 
 export async function runExternalAgentPrompt(params: {
   agentId: AgentId;
   prompt: string;
+  systemPrompt?: string;
+  jsonMode?: boolean;
+  images?: string[];
   model?: string;
   customCommand?: string;
   bridgeUrl?: string;
@@ -411,6 +633,9 @@ export async function runExternalAgentPrompt(params: {
   customApiPreset?: string;
 }): Promise<{ text: string; engine: string }> {
   const timeoutMs = Math.max(30_000, (params.timeoutMinutes || 5) * 60_000);
+  const combinedPrompt = params.systemPrompt
+    ? `${params.systemPrompt}\n\n${params.prompt}`
+    : params.prompt;
 
   // HTTP API-based agents (server-side proxy with Secrets env keys + SSRF URL validation)
   if (params.agentId === 'openrouter') {
@@ -419,27 +644,21 @@ export async function runExternalAgentPrompt(params: {
       throw new Error('أضف مفتاح OPENROUTER_API_KEY في إعدادات Secrets بالمنصة أولاً.');
     }
     const model = params.model?.trim() || 'meta-llama/llama-3.3-70b-instruct:free';
-    const resp = await fetch('https://openrouter.ai/api/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
+    return callOpenAiCompatibleChat({
+      endpoint: normalizeOpenAiEndpoint('https://openrouter.ai/api/v1', 'chat/completions'),
+      apiKey,
+      model,
+      prompt: params.prompt,
+      systemPrompt: params.systemPrompt,
+      jsonMode: params.jsonMode,
+      images: params.images,
+      extraHeaders: {
         'HTTP-Referer': process.env.APP_URL || 'https://mobda3.studio',
         'X-Title': 'Mobda3 Studio',
       },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: params.prompt }],
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
+      timeoutMs,
+      label: 'OpenRouter',
     });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(data?.error?.message || `خطأ من OpenRouter (${resp.status})`);
-    }
-    const text = extractTextFromApiResponse(data);
-    if (!text) throw new Error('لم يُرجع OpenRouter أي نص.');
-    return { text, engine: `OpenRouter (${model})` };
   }
 
   if (params.agentId === 'freellmapi') {
@@ -455,14 +674,18 @@ export async function runExternalAgentPrompt(params: {
       headers,
       body: JSON.stringify({
         model,
-        message: params.prompt,
-        messages: [{ role: 'user', content: params.prompt }],
+        message: combinedPrompt,
+        messages: [
+          ...(params.systemPrompt ? [{ role: 'system', content: params.systemPrompt }] : []),
+          { role: 'user', content: params.prompt },
+        ],
       }),
+      redirect: 'error',
       signal: AbortSignal.timeout(timeoutMs),
     });
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
-      throw new Error(data?.error?.message || data?.error || `خطأ من FreeLLMAPI (${resp.status})`);
+      throw new Error(formatOpenAiHttpError(resp.status, data, 'FreeLLMAPI'));
     }
     const text = extractTextFromApiResponse(data);
     if (!text) throw new Error('لم يُرجع FreeLLMAPI أي نص.');
@@ -470,31 +693,24 @@ export async function runExternalAgentPrompt(params: {
   }
 
   if (params.agentId === 'custom_api') {
-    const rawUrl = (params.customApiUrl || process.env.CUSTOM_LLM_API_BASE || '').trim();
+    const rawUrl = (params.customApiUrl || process.env.OPENAI_BASE_URL || process.env.CUSTOM_LLM_API_BASE || '').trim();
     if (!rawUrl) {
-      throw new Error('يرجى إدخال رابط الـ API المتوافق أولاً.');
+      throw new Error('يرجى إدخال OpenAI Base URL أولاً.');
     }
-    const endpoint = validateExternalApiUrl(rawUrl);
+    const endpoint = normalizeOpenAiEndpoint(rawUrl, 'chat/completions');
     const apiKey = resolveCustomApiKey(params.customApiPreset);
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
     const model = params.model?.trim() || 'gpt-4o-mini';
-    const resp = await fetch(endpoint.toString(), {
-      method: 'POST',
-      headers,
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: params.prompt }],
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
+    return callOpenAiCompatibleChat({
+      endpoint,
+      apiKey,
+      model,
+      prompt: params.prompt,
+      systemPrompt: params.systemPrompt,
+      jsonMode: params.jsonMode,
+      images: params.images,
+      timeoutMs,
+      label: `API (${endpoint.hostname})`,
     });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      throw new Error(data?.error?.message || data?.message || `خطأ من الـ API (${resp.status})`);
-    }
-    const text = extractTextFromApiResponse(data);
-    if (!text) throw new Error('لم يُرجع الـ API أي نص.');
-    return { text, engine: `API خارجي (${endpoint.hostname})` };
   }
 
   if (params.useLocalBridge && params.bridgeUrl) {

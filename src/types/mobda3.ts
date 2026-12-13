@@ -60,6 +60,18 @@ export interface SystemCapabilities {
   };
   recommendedAgent: AgentId;
   recommendedTranscriber: Exclude<TranscriptionProvider, 'auto'>;
+  apiKeysStatus?: {
+    gemini: boolean;
+    openrouter: boolean;
+    freellmapi: boolean;
+    openai: boolean;
+    groq: boolean;
+    deepseek: boolean;
+    together: boolean;
+    mistral: boolean;
+    custom: boolean;
+  };
+  serverOpenAiBaseUrl?: string;
 }
 
 export interface PaletteColors {
@@ -307,7 +319,7 @@ export interface AppSettings {
     manusCommand: string;
     freellmapiUrl: string;
     customApiUrl: string;
-    customApiPreset: 'custom' | 'groq' | 'deepseek' | 'together' | 'mistral' | 'openai';
+    customApiPreset: 'custom' | 'openai' | 'openrouter' | 'groq' | 'deepseek' | 'together' | 'mistral';
   };
   transcription: {
     provider: TranscriptionProvider;
