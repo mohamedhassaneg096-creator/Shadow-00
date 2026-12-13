@@ -205,6 +205,7 @@ export async function detectHostCapabilities(
     playwrightReady = false;
   }
 
+  const hasUnifiedKey = Boolean(process.env.UNIFIED_API_KEY);
   const hasOpenAiKey = Boolean(process.env.OPENAI_API_KEY);
   const hasOpenRouterKey = Boolean(process.env.OPENROUTER_API_KEY);
   const hasFreeLlmKey = Boolean(process.env.FREELLMAPI_KEY);
@@ -214,7 +215,8 @@ export async function detectHostCapabilities(
   const hasMistralKey = Boolean(process.env.MISTRAL_API_KEY);
   const hasCustomKey = Boolean(process.env.CUSTOM_LLM_API_KEY);
   const hasAnyCustomApiKey = Boolean(
-    hasCustomKey ||
+    hasUnifiedKey ||
+      hasCustomKey ||
       hasOpenAiKey ||
       hasOpenRouterKey ||
       hasGroqKey ||
@@ -238,6 +240,7 @@ export async function detectHostCapabilities(
     bridgeUrl,
     apiKeysStatus: {
       gemini: hasGeminiKey,
+      unified: hasUnifiedKey,
       openrouter: hasOpenRouterKey,
       freellmapi: hasFreeLlmKey,
       openai: hasOpenAiKey,
@@ -263,12 +266,13 @@ export async function detectHostCapabilities(
         id: 'openrouter',
         name: 'OpenRouter',
         installed: true,
-        ready: hasOpenRouterKey,
+        ready: hasOpenRouterKey || hasUnifiedKey,
         version: 'OpenRouter v1',
         source: 'cloud',
-        note: hasOpenRouterKey
-          ? 'مُفعّل وجاهز عبر OPENROUTER_API_KEY'
-          : 'أضف OPENROUTER_API_KEY في إعدادات Secrets بالمنصة',
+        note:
+          hasOpenRouterKey || hasUnifiedKey
+            ? 'مُفعّل وجاهز'
+            : 'أضف UNIFIED_API_KEY أو OPENROUTER_API_KEY في Secrets بالمنصة',
       },
       freellmapi: {
         id: 'freellmapi',
@@ -283,14 +287,14 @@ export async function detectHostCapabilities(
       },
       custom_api: {
         id: 'custom_api',
-        name: 'API متوافق (بديل كامل)',
+        name: 'API موحّد (بديل كامل)',
         installed: true,
         ready: hasAnyCustomApiKey,
         version: 'OpenAI-Compatible',
         source: 'cloud',
         note: hasAnyCustomApiKey
-          ? 'مفتاح المزود مضبوط على الخادم ويعمل كبديل كامل للإيجنت'
-          : 'أضف OPENAI_API_KEY أو CUSTOM_LLM_API_KEY في Secrets بالمنصة',
+          ? 'مُفعّل بمفتاحك الموحد ويعمل كبديل كامل للإيجنت'
+          : 'أضف UNIFIED_API_KEY (ومعه OPENAI_BASE_URL) في Secrets بالمنصة',
       },
       claude,
       codex,
@@ -469,6 +473,7 @@ function resolveCustomApiKey(preset?: string): string | undefined {
   if (preset === 'together' && process.env.TOGETHER_API_KEY) return process.env.TOGETHER_API_KEY;
   if (preset === 'mistral' && process.env.MISTRAL_API_KEY) return process.env.MISTRAL_API_KEY;
   return (
+    process.env.UNIFIED_API_KEY ||
     process.env.CUSTOM_LLM_API_KEY ||
     process.env.OPENAI_API_KEY ||
     process.env.OPENROUTER_API_KEY ||
@@ -639,9 +644,9 @@ export async function runExternalAgentPrompt(params: {
 
   // HTTP API-based agents (server-side proxy with Secrets env keys + SSRF URL validation)
   if (params.agentId === 'openrouter') {
-    const apiKey = process.env.OPENROUTER_API_KEY;
+    const apiKey = process.env.OPENROUTER_API_KEY || process.env.UNIFIED_API_KEY;
     if (!apiKey) {
-      throw new Error('أضف مفتاح OPENROUTER_API_KEY في إعدادات Secrets بالمنصة أولاً.');
+      throw new Error('أضف مفتاح OPENROUTER_API_KEY أو UNIFIED_API_KEY في إعدادات Secrets بالمنصة أولاً.');
     }
     const model = params.model?.trim() || 'meta-llama/llama-3.3-70b-instruct:free';
     return callOpenAiCompatibleChat({

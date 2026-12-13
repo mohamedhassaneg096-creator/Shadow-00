@@ -62,6 +62,7 @@ export interface SystemCapabilities {
   recommendedTranscriber: Exclude<TranscriptionProvider, 'auto'>;
   apiKeysStatus?: {
     gemini: boolean;
+    unified?: boolean;
     openrouter: boolean;
     freellmapi: boolean;
     openai: boolean;

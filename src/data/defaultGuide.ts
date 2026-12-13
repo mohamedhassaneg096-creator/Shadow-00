@@ -61,7 +61,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     manusCommand: '',
     freellmapiUrl: 'https://apifreellm.com/api/chat',
     customApiUrl: 'https://api.openai.com/v1',
-    customApiPreset: 'openai',
+    customApiPreset: 'custom',
   },
   transcription: {
     provider: 'auto',
@@ -125,6 +125,13 @@ export const CUSTOM_API_PRESETS: Array<{
   envName: string;
 }> = [
   {
+    id: 'custom',
+    label: 'مفتاحك الموحد (Your unified API key + OpenAI Base URL)',
+    url: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-4o-mini',
+    envName: 'UNIFIED_API_KEY',
+  },
+  {
     id: 'openai',
     label: 'OpenAI API',
     url: 'https://api.openai.com/v1',
@@ -165,13 +172,6 @@ export const CUSTOM_API_PRESETS: Array<{
     url: 'https://api.mistral.ai/v1',
     defaultModel: 'mistral-small-latest',
     envName: 'MISTRAL_API_KEY',
-  },
-  {
-    id: 'custom',
-    label: 'أي مزود آخر (OpenAI Base URL)',
-    url: '',
-    defaultModel: '',
-    envName: 'CUSTOM_LLM_API_KEY',
   },
 ];
 
@@ -219,11 +219,11 @@ export const AGENT_CARDS: Array<{
   },
   {
     id: 'custom_api',
-    name: 'API متوافق (بديل كامل)',
-    subtitle: 'OpenAI Base URL — يعمل بكل مهام الإيجنت (سكريبت، مشاهد، ريفرنس، نشر)',
+    name: 'API موحّد (بديل كامل)',
+    subtitle: 'Your unified API key + OpenAI Base URL — يعمل بكل مهام الإيجنت',
     badgeText: 'API',
     badgeBg: 'linear-gradient(135deg, #0284C7, #0EA5E9)',
-    envHint: 'CUSTOM_LLM_API_KEY',
+    envHint: 'UNIFIED_API_KEY',
   },
   {
     id: 'claude',

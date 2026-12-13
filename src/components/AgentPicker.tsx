@@ -353,6 +353,7 @@ export function AgentPicker({
         {selectedAgent === 'custom_api' && (() => {
           const activePreset = CUSTOM_API_PRESETS.find((p) => p.id === settings.agent.customApiPreset);
           const keyStatusMap: Record<string, boolean> = {
+            unified: Boolean(capabilities?.apiKeysStatus?.unified),
             openai: Boolean(capabilities?.apiKeysStatus?.openai),
             openrouter: Boolean(capabilities?.apiKeysStatus?.openrouter),
             groq: Boolean(capabilities?.apiKeysStatus?.groq),
@@ -362,8 +363,10 @@ export function AgentPicker({
             custom: Boolean(capabilities?.apiKeysStatus?.custom),
           };
           const presetKeyReady =
-            keyStatusMap[settings.agent.customApiPreset] || Boolean(capabilities?.apiKeysStatus?.custom);
-          const envVarName = activePreset?.envName || 'CUSTOM_LLM_API_KEY';
+            keyStatusMap[settings.agent.customApiPreset] ||
+            Boolean(capabilities?.apiKeysStatus?.unified) ||
+            Boolean(capabilities?.apiKeysStatus?.custom);
+          const envVarName = activePreset?.envName || 'UNIFIED_API_KEY';
 
           return (
             <div className="mt-4 space-y-3 rounded-[12px] border border-[#E2E7EC] bg-[#F7F9FA] p-4 dark:border-slate-800 dark:bg-[#0C1014]">
@@ -450,7 +453,8 @@ export function AgentPicker({
                 <div className="flex items-center gap-2 text-[#4A5562] dark:text-slate-300">
                   <KeyRound className={`h-4 w-4 shrink-0 ${presetKeyReady ? 'text-[#17A06B]' : 'text-[#C98A00]'}`} />
                   <span>
-                    المفتاح (على الخادم فقط):{' '}
+                    <strong className="font-semibold text-[#101820] dark:text-slate-100">Your unified API key</strong>{' '}
+                    (على الخادم فقط):{' '}
                     <code dir="ltr" className="rounded bg-[#F4F6F8] px-1.5 py-0.5 font-mono text-[11px] dark:bg-slate-800">
                       {envVarName}
                     </code>
